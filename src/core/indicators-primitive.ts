@@ -11,6 +11,18 @@ export type IndicatorState = {
   showThisWeek: boolean;
   showPrevWeek: boolean;
   boxOpacity: number;
+  lineWidth: number;
+  fontSize: number;
+  hodColor: string;
+  asiaColor: string;
+  londonColor: string;
+  nyColor: string;
+  hotwColor: string;
+  lotwColor: string;
+  wopenColor: string;
+  dayBoxColor: string;
+  bullVecColor: string;
+  bearVecColor: string;
 };
 
 export const DEFAULT_INDICATORS: IndicatorState = {
@@ -22,11 +34,23 @@ export const DEFAULT_INDICATORS: IndicatorState = {
   showThisWeek: true,
   showPrevWeek: true,
   boxOpacity: 0.11,
+  lineWidth: 1.2,
+  fontSize: 10,
+  hodColor: "#b0b7c3",
+  asiaColor: "#2962ff",
+  londonColor: "#f59e0b",
+  nyColor: "#089981",
+  hotwColor: "#f23645",
+  lotwColor: "#089981",
+  wopenColor: "#ab47bc",
+  dayBoxColor: "#787b86",
+  bullVecColor: "#00c896",
+  bearVecColor: "#ff416c",
 };
 
 /**
  * Single ultra-lightweight GPU canvas primitive rendering all 5 DST-aware
- * indicators directly inside lightweight-charts (zero DOM overhead, 60-120fps).
+ * indicators directly inside lightweight-charts with collision-free labels.
  */
 export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
   private chart: IChartApi | null = null;
@@ -58,7 +82,11 @@ export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
       {
         zOrder: () => "bottom" as const,
         renderer: () => ({
-          draw: (target: { useBitmapCoordinateSpace: (cb: (scope: { context: CanvasRenderingContext2D; horizontalPixelRatio: number; verticalPixelRatio: number }) => void) => void }) => {
+          draw: (target: {
+            useBitmapCoordinateSpace: (
+              cb: (scope: { context: CanvasRenderingContext2D; horizontalPixelRatio: number; verticalPixelRatio: number }) => void,
+            ) => void;
+          }) => {
             if (!this.chart || !this.series || this.bars.length === 0) return;
             const s = this.state;
             if (!s.showDailyHodLod && !s.showSessions && !s.showWeeklyHotwLotw && !s.showDayBoxes && !s.showVectors) return;
@@ -122,22 +150,21 @@ export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
                 if (s.showSessions && showWk(p.weekId)) {
                   const h = p.hour;
                   if (h >= 20 || h < 0) {
-                    if (!asia) asia = { name: "Asia", w: p.weekId, col: "#2962ff", tStart: b.time, tEnd: b.time, hi: b.high, lo: b.low };
+                    if (!asia) asia = { name: "Asia", w: p.weekId, col: s.asiaColor, tStart: b.time, tEnd: b.time, hi: b.high, lo: b.low };
                     asia.tEnd = b.time; asia.hi = Math.max(asia.hi, b.high); asia.lo = Math.min(asia.lo, b.low);
                   } else if (asia) { sessions.push(asia); asia = null; }
 
                   if (h >= 2 && h < 5) {
-                    if (!lon) lon = { name: "London", w: p.weekId, col: "#f59e0b", tStart: b.time, tEnd: b.time, hi: b.high, lo: b.low };
+                    if (!lon) lon = { name: "London", w: p.weekId, col: s.londonColor, tStart: b.time, tEnd: b.time, hi: b.high, lo: b.low };
                     lon.tEnd = b.time; lon.hi = Math.max(lon.hi, b.high); lon.lo = Math.min(lon.lo, b.low);
                   } else if (lon) { sessions.push(lon); lon = null; }
 
                   if (h >= 8 && h < 11) {
-                    if (!ny) ny = { name: "NY", w: p.weekId, col: "#089981", tStart: b.time, tEnd: b.time, hi: b.high, lo: b.low };
+                    if (!ny) ny = { name: "NY", w: p.weekId, col: s.nyColor, tStart: b.time, tEnd: b.time, hi: b.high, lo: b.low };
                     ny.tEnd = b.time; ny.hi = Math.max(ny.hi, b.high); ny.lo = Math.min(ny.lo, b.low);
                   } else if (ny) { sessions.push(ny); ny = null; }
                 }
 
-                // Vector candles before/after sessions (60m window, 1.8x range, >=50% body)
                 const rng = Math.max(0, b.high - b.low);
                 if (s.showVectors && showWk(p.weekId) && ranges.length >= 20) {
                   let sum = 0;
@@ -164,12 +191,28 @@ export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
               if (lon) sessions.push(lon);
               if (ny) sessions.push(ny);
 
+              // Track placed label rects to avoid overlaps (fixes HOD + HOTW collision!)
+              const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
+              const fontPx = Math.round(s.fontSize * ry);
+
               const drawText = (txt: string, x: number, y: number, col: string, align: CanvasTextAlign = "left") => {
                 ctx.save();
-                ctx.font = `600 ${Math.round(10 * ry)}px system-ui, -apple-system, sans-serif`;
+                ctx.font = `600 ${fontPx}px system-ui, -apple-system, sans-serif`;
+                const w = ctx.measureText(txt).width;
+                const h = fontPx * 1.15;
+                const x1 = align === "right" ? x - w : align === "center" ? x - w / 2 : x;
+                let cy = y;
+                // Nudge upward if colliding with an already placed label
+                for (let tries = 0; tries < 5; tries++) {
+                  const y1 = cy - h;
+                  const hits = placed.some((r) => x1 < r.x2 + 4 * rx && x1 + w > r.x1 - 4 * rx && y1 < r.y2 + 2 * ry && cy > r.y1 - 2 * ry);
+                  if (!hits) break;
+                  cy -= h + 2 * ry;
+                }
+                placed.push({ x1, y1: cy - h, x2: x1 + w, y2: cy });
                 ctx.fillStyle = col;
                 ctx.textAlign = align;
-                ctx.fillText(txt, x, y);
+                ctx.fillText(txt, x, cy);
                 ctx.restore();
               };
 
@@ -183,12 +226,16 @@ export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
                   const y1 = yOf(d.hod + pad);
                   const y2 = yOf(d.lod - pad);
                   if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
-                  ctx.fillStyle = `rgba(140,150,168,${s.boxOpacity})`;
-                  ctx.strokeStyle = "rgba(140,150,168,0.28)";
-                  ctx.lineWidth = Math.max(1, rx);
+                  ctx.save();
+                  ctx.globalAlpha = s.boxOpacity;
+                  ctx.fillStyle = s.dayBoxColor;
                   ctx.fillRect(x1, y1, Math.max(2, x2 - x1), y2 - y1);
+                  ctx.globalAlpha = 0.28;
+                  ctx.strokeStyle = s.dayBoxColor;
+                  ctx.lineWidth = Math.max(1, rx);
                   ctx.strokeRect(x1, y1, Math.max(2, x2 - x1), y2 - y1);
-                  drawText(dayName(d.dow), (x1 + x2) / 2, y1 - 5 * ry, "#9ba3b4", "center");
+                  ctx.restore();
+                  drawText(dayName(d.dow), (x1 + x2) / 2, y1 - 5 * ry, s.dayBoxColor, "center");
                 }
               }
 
@@ -204,7 +251,7 @@ export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
                   ctx.globalAlpha = s.boxOpacity;
                   ctx.fillStyle = se.col;
                   ctx.fillRect(x1, y1, Math.max(2, x2 - x1), y2 - y1);
-                  ctx.globalAlpha = Math.min(0.6, s.boxOpacity + 0.3);
+                  ctx.globalAlpha = Math.min(0.65, s.boxOpacity + 0.3);
                   ctx.strokeStyle = se.col;
                   ctx.lineWidth = Math.max(1, rx);
                   ctx.strokeRect(x1, y1, Math.max(2, x2 - x1), y2 - y1);
@@ -220,7 +267,7 @@ export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
                   const y1 = yOf(v.hi);
                   const y2 = yOf(v.lo);
                   if (x === null || y1 === null || y2 === null) continue;
-                  const col = v.bull ? "#00c896" : "#ff416c";
+                  const col = v.bull ? s.bullVecColor : s.bearVecColor;
                   ctx.save();
                   ctx.globalAlpha = 0.22;
                   ctx.fillStyle = col;
@@ -244,13 +291,16 @@ export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
                     const x1 = xOf(t1);
                     const y = yOf(price);
                     if (x1 === null || y === null) return;
-                    ctx.strokeStyle = "rgba(176,183,195,0.65)";
-                    ctx.lineWidth = Math.max(1, rx);
+                    ctx.save();
+                    ctx.strokeStyle = s.hodColor;
+                    ctx.globalAlpha = 0.7;
+                    ctx.lineWidth = Math.max(1, s.lineWidth * rx);
                     ctx.beginPath();
                     ctx.moveTo(x1, y);
                     ctx.lineTo(xEnd, y);
                     ctx.stroke();
-                    drawText(lbl, xEnd - 2 * rx, y - 4 * ry, "#c5cbd6", "right");
+                    ctx.restore();
+                    drawText(lbl, xEnd - 2 * rx, y - 4 * ry, s.hodColor, "right");
                   };
                   drawLv(d.hodT, d.hod, "HOD");
                   drawLv(d.tStart, d.o, "18:00");
@@ -272,7 +322,7 @@ export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
                     ctx.save();
                     ctx.setLineDash(isCur ? [6 * rx, 4 * rx] : [2 * rx, 3 * rx]);
                     ctx.strokeStyle = col;
-                    ctx.lineWidth = Math.max(1.2, 1.2 * rx);
+                    ctx.lineWidth = Math.max(1.1, s.lineWidth * rx);
                     ctx.beginPath();
                     ctx.moveTo(x1, y);
                     ctx.lineTo(xEnd, y);
@@ -280,9 +330,9 @@ export class XtradinIndicatorsPrimitive implements ISeriesPrimitive<Time> {
                     ctx.restore();
                     drawText(isCur ? lbl : `P.${lbl}`, xEnd - 2 * rx, y - 4 * ry, col, "right");
                   };
-                  drawWk(w.hotwT, w.hotw, "HOTW", "#f23645");
-                  drawWk(w.lotwT, w.lotw, "LOTW", "#089981");
-                  drawWk(w.tStart, w.o, "W.OPEN", "#ab47bc");
+                  drawWk(w.hotwT, w.hotw, "HOTW", s.hotwColor);
+                  drawWk(w.lotwT, w.lotw, "LOTW", s.lotwColor);
+                  drawWk(w.tStart, w.o, "W.OPEN", s.wopenColor);
                 }
               }
             });

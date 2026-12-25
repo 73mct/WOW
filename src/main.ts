@@ -1,6 +1,7 @@
 import "./styles.css";
-import { CandlestickSeries, ColorType, CrosshairMode, createChart, type IChartApi, type ISeriesApi, type Time } from "lightweight-charts";
-import { DrawingManager, type Drawing, type DrawingKind } from "lightweight-charts-drawing";
+import { CandlestickSeries, ColorType, CrosshairMode, PriceScaleMode, createChart, type IChartApi, type ISeriesApi, type Time } from "lightweight-charts";
+import { DrawingManager, type Drawing, type DrawingKind, type DrawingStyle, type MagnetMode } from "lightweight-charts-drawing";
+type LineStyle = DrawingStyle["lineStyle"];
 import {
   generateSampleXauusd,
   loadBarsFromIdb,
@@ -13,49 +14,35 @@ import {
   type TimeframeId,
 } from "./core/csv-engine";
 import { DEFAULT_INDICATORS, XtradinIndicatorsPrimitive, type IndicatorState } from "./core/indicators-primitive";
-import { formatNyShort, nextSessionOpenUtc } from "./core/ny-dst";
+import { formatNyShort, getNyParts, nextSessionOpenUtc } from "./core/ny-dst";
 import { TradingEngine, formatDur } from "./core/trading-engine";
 
 type ThemeId = "openmarket" | "tv-dark" | "tv-light";
+type StyleTemplate = { id: string; name: string; kind: DrawingKind; style: Partial<DrawingStyle> };
 
 const THEMES: Record<ThemeId, { bg: string; text: string; grid: string; border: string; up: string; down: string; bodyClass: string }> = {
-  openmarket: {
-    bg: "#000000",
-    text: "#848b99",
-    grid: "rgba(255,255,255,0.03)",
-    border: "rgba(255,255,255,0.08)",
-    up: "#d9dde5",
-    down: "#d97757",
-    bodyClass: "",
-  },
-  "tv-dark": {
-    bg: "#131722",
-    text: "#787b86",
-    grid: "rgba(255,255,255,0.04)",
-    border: "rgba(255,255,255,0.1)",
-    up: "#089981",
-    down: "#f23645",
-    bodyClass: "theme-tv-dark",
-  },
-  "tv-light": {
-    bg: "#e9ecf1",
-    text: "#5d6270",
-    grid: "rgba(0,0,0,0.05)",
-    border: "rgba(0,0,0,0.12)",
-    up: "#131722",
-    down: "#5d6270",
-    bodyClass: "theme-tv-light",
-  },
+  openmarket: { bg: "#000000", text: "#848b99", grid: "rgba(255,255,255,0.03)", border: "rgba(255,255,255,0.08)", up: "#d9dde5", down: "#d97757", bodyClass: "" },
+  "tv-dark": { bg: "#131722", text: "#787b86", grid: "rgba(255,255,255,0.04)", border: "rgba(255,255,255,0.1)", up: "#089981", down: "#f23645", bodyClass: "theme-tv-dark" },
+  "tv-light": { bg: "#e9ecf1", text: "#5d6270", grid: "rgba(0,0,0,0.05)", border: "rgba(0,0,0,0.12)", up: "#131722", down: "#5d6270", bodyClass: "theme-tv-light" },
 };
+
+const SWATCHES = ["#ffffff", "#d9dde5", "#787b86", "#2962ff", "#00c896", "#089981", "#f59e0b", "#f23645", "#ff416c", "#ab47bc", "#00bcd4"];
 
 const TOOL_ICONS: { kind: DrawingKind | null; label: string; svg: string }[] = [
   { kind: null, label: "Cursor", svg: `<path d="M4 4l7 16 2.5-6.5L20 11z"/>` },
   { kind: "trend-line", label: "Trendline", svg: `<line x1="4" y1="19" x2="20" y2="5"/><circle cx="4" cy="19" r="2"/><circle cx="20" cy="5" r="2"/>` },
+  { kind: "ray", label: "Ray", svg: `<line x1="5" y1="18" x2="21" y2="4"/><circle cx="5" cy="18" r="2"/>` },
+  { kind: "extended-line", label: "Extended", svg: `<line x1="2" y1="20" x2="22" y2="4"/>` },
   { kind: "horizontal-line", label: "H-Line", svg: `<line x1="3" y1="12" x2="21" y2="12"/><circle cx="12" cy="12" r="2"/>` },
+  { kind: "vertical-line", label: "V-Line", svg: `<line x1="12" y1="3" x2="12" y2="21"/><circle cx="12" cy="12" r="2"/>` },
   { kind: "rectangle", label: "Box", svg: `<rect x="4" y="6" width="16" height="12" rx="1"/>` },
   { kind: "fib-retracement", label: "Fib", svg: `<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>` },
+  { kind: "parallel-channel", label: "Channel", svg: `<line x1="3" y1="15" x2="19" y2="5"/><line x1="5" y1="19" x2="21" y2="9"/>` },
   { kind: "long-position", label: "Long", svg: `<rect x="4" y="5" width="16" height="7"/><rect x="4" y="12" width="16" height="7"/><line x1="3" y1="12" x2="21" y2="12"/>` },
   { kind: "short-position", label: "Short", svg: `<rect x="4" y="5" width="16" height="7"/><rect x="4" y="12" width="16" height="7"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 15v2"/>` },
+  { kind: "price-range", label: "Range", svg: `<line x1="12" y1="4" x2="12" y2="20"/><path d="M8 8l4-4 4 4M8 16l4 4 4-4"/>` },
+  { kind: "text", label: "Text", svg: `<path d="M5 6h14M12 6v13M9 19h6"/>` },
+  { kind: "path", label: "Path", svg: `<path d="M3 17l5-8 5 6 8-10"/>` },
   { kind: "brush", label: "Brush", svg: `<path d="M4 20c3-1 6-6 9-9l4-4 3 3-4 4c-3 3-8 6-12 6z"/>` },
 ];
 
@@ -64,12 +51,24 @@ const broker = new TradingEngine();
 let theme: ThemeId = (localStorage.getItem("xtradin:theme") as ThemeId) || "openmarket";
 let spread = Number(localStorage.getItem("xtradin:spread") ?? "0.20");
 let qty = Number(localStorage.getItem("xtradin:qty") ?? "1");
+let magnetMode: MagnetMode = (localStorage.getItem("xtradin:magnet") as MagnetMode) || "weak";
+let stayInDraw = localStorage.getItem("xtradin:stay") === "1";
+let logScale = false;
+let drawingsVisible = true;
 let indicators: IndicatorState = (() => {
   try {
     const raw = localStorage.getItem("xtradin:ind");
     return raw ? { ...DEFAULT_INDICATORS, ...JSON.parse(raw) } : { ...DEFAULT_INDICATORS };
   } catch {
     return { ...DEFAULT_INDICATORS };
+  }
+})();
+let templates: StyleTemplate[] = (() => {
+  try {
+    const raw = localStorage.getItem("xtradin:tpl");
+    return raw ? (JSON.parse(raw) as StyleTemplate[]) : [];
+  } catch {
+    return [];
   }
 })();
 
@@ -129,6 +128,8 @@ app.innerHTML = `
         <span class="sel-rr" id="sel-rr"></span>
         <button class="pill-btn is-green" id="btn-lmt">LMT</button>
         <button class="pill-btn" id="btn-mkt">MKT</button>
+        <button class="pill-btn" id="btn-style">Style</button>
+        <button class="pill-btn" id="btn-lock">Lock</button>
         <button class="pill-btn is-red" id="btn-del">Del</button>
       </div>
 
@@ -163,7 +164,7 @@ app.innerHTML = `
       </button>
       <button class="nav-btn" data-nav="data">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>
-        <span>Data</span>
+        <span>Settings</span>
       </button>
     </nav>
   </div>
@@ -191,21 +192,16 @@ app.innerHTML = `
 
 // ── Helpers ──
 let toastTimer: number | null = null;
-function showToast(msg: string, ms = 2400) {
+function showToast(msg: string, ms = 2200) {
   const el = document.getElementById("toast")!;
   el.textContent = msg;
   el.classList.add("is-show");
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => el.classList.remove("is-show"), ms);
 }
-
-function saveInd() {
-  localStorage.setItem("xtradin:ind", JSON.stringify(indicators));
-}
-
-function curBar(): Bar | null {
-  return bars.length && replayCount > 0 ? bars[Math.min(bars.length - 1, replayCount - 1)] : null;
-}
+const saveInd = () => localStorage.setItem("xtradin:ind", JSON.stringify(indicators));
+const saveTpl = () => localStorage.setItem("xtradin:tpl", JSON.stringify(templates));
+const curBar = (): Bar | null => (bars.length && replayCount > 0 ? bars[Math.min(bars.length - 1, replayCount - 1)] : null);
 
 function applyTheme(t: ThemeId) {
   theme = t;
@@ -219,13 +215,7 @@ function applyTheme(t: ThemeId) {
       rightPriceScale: { borderColor: cfg.border },
       timeScale: { borderColor: cfg.border },
     });
-    series.applyOptions({
-      upColor: cfg.up,
-      downColor: cfg.down,
-      wickUpColor: cfg.up,
-      wickDownColor: cfg.down,
-      borderVisible: false,
-    });
+    series.applyOptions({ upColor: cfg.up, downColor: cfg.down, wickUpColor: cfg.up, wickDownColor: cfg.down, borderVisible: false });
   }
 }
 
@@ -243,12 +233,14 @@ function updateHeaderAndSel() {
   const rrEl = document.getElementById("sel-rr")!;
   const lmtBtn = document.getElementById("btn-lmt")!;
   const mktBtn = document.getElementById("btn-mkt")!;
+  const lockBtn = document.getElementById("btn-lock")!;
   const d = selectedId ? dm.get(selectedId) : undefined;
   if (!d) {
     barEl.classList.add("is-hidden");
     return;
   }
   barEl.classList.remove("is-hidden");
+  lockBtn.textContent = d.locked ? "Unlock" : "Lock";
   const isPos = d.kind === "long-position" || d.kind === "short-position";
   lmtBtn.style.display = isPos ? "inline-flex" : "none";
   mktBtn.style.display = isPos ? "inline-flex" : "none";
@@ -256,8 +248,8 @@ function updateHeaderAndSel() {
   if (isPos) {
     const isLong = d.kind === "long-position";
     const entry = d.points[0]?.price ?? b.close;
-    const stop = Math.max(0.01, Math.abs((d.style as { stopLevel?: number }).stopLevel ?? 3.5));
-    const profit = Math.max(0.01, Math.abs((d.style as { profitLevel?: number }).profitLevel ?? 10.5));
+    const stop = Math.max(0.01, Math.abs(d.style.stopLevel ?? 3.5));
+    const profit = Math.max(0.01, Math.abs(d.style.profitLevel ?? 10.5));
     const livePrice = isLong ? bid : ask;
     const liveRR = isLong ? (livePrice - entry) / stop : (entry - livePrice) / stop;
     rrEl.textContent = `${liveRR >= 0 ? "+" : ""}${liveRR.toFixed(2)}R / ${(profit / stop).toFixed(1)}R`;
@@ -287,11 +279,7 @@ function applyBaseBars(next: Bar[], preserveCursor: boolean) {
   const prevT = preserveCursor && curBar() ? curBar()!.time : null;
   baseBars = next;
   bars = resampleBars(baseBars, tf);
-  if (prevT !== null && bars.length > 0) {
-    replayCount = Math.min(bars.length, idxAtOrBefore(prevT) + 1);
-  } else {
-    replayCount = Math.max(1, Math.round(bars.length * 0.45));
-  }
+  replayCount = prevT !== null && bars.length > 0 ? Math.min(bars.length, idxAtOrBefore(prevT) + 1) : Math.max(1, Math.round(bars.length * 0.45));
   renderVisibleBars();
   if (!preserveCursor) chart.timeScale().scrollToRealTime();
 }
@@ -301,12 +289,30 @@ const chartEl = document.getElementById("chart")!;
 const initTheme = THEMES[theme];
 document.body.className = initTheme.bodyClass;
 
+const pad2 = (n: number) => String(n).padStart(2, "0");
 chart = createChart(chartEl, {
-  layout: { background: { type: ColorType.Solid, color: initTheme.bg }, textColor: initTheme.text, fontSize: 10 },
+  layout: {
+    background: { type: ColorType.Solid, color: initTheme.bg },
+    textColor: initTheme.text,
+    fontSize: 10,
+    attributionLogo: false,
+  },
+  localization: {
+    timeFormatter: (time: Time) => formatNyShort(Number(time)),
+  },
   grid: { vertLines: { color: initTheme.grid }, horzLines: { color: initTheme.grid } },
   crosshair: { mode: CrosshairMode.Normal },
   rightPriceScale: { borderColor: initTheme.border },
-  timeScale: { borderColor: initTheme.border, timeVisible: true, secondsVisible: false, rightOffset: 10 },
+  timeScale: {
+    borderColor: initTheme.border,
+    timeVisible: true,
+    secondsVisible: false,
+    rightOffset: 10,
+    tickMarkFormatter: (time: Time) => {
+      const p = getNyParts(Number(time));
+      return p.hour === 0 && p.minute === 0 ? `${pad2(p.month + 1)}-${pad2(p.day)}` : `${pad2(p.hour)}:${pad2(p.minute)}`;
+    },
+  },
   handleScale: { pinch: true, axisPressedMouseMove: true },
   handleScroll: { pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
 });
@@ -324,7 +330,8 @@ series.attachPrimitive(indPrimitive);
 
 dm = new DrawingManager(chart, series, {
   touchHitTolerance: 18,
-  magnet: "weak",
+  magnet: magnetMode,
+  stayInDrawingMode: stayInDraw,
 });
 
 const pushUndo = () => {
@@ -333,10 +340,7 @@ const pushUndo = () => {
   redoStack = [];
 };
 
-dm.on("selection", (id) => {
-  selectedId = typeof id === "string" ? id : null;
-  updateHeaderAndSel();
-});
+dm.on("selection", (id) => { selectedId = typeof id === "string" ? id : null; updateHeaderAndSel(); });
 dm.on("tool", (kind) => {
   document.querySelectorAll<HTMLElement>(".rail-tool[data-tool]").forEach((el) => {
     el.classList.toggle("is-active", (el.dataset.tool || null) === kind);
@@ -344,12 +348,8 @@ dm.on("tool", (kind) => {
 });
 dm.on("add", () => pushUndo());
 dm.on("update", () => updateHeaderAndSel());
-dm.on("remove", () => {
-  selectedId = null;
-  updateHeaderAndSel();
-});
+dm.on("remove", () => { selectedId = null; updateHeaderAndSel(); });
 
-// Auto-resize chart cleanly
 new ResizeObserver(() => {
   chart.applyOptions({ width: chartEl.clientWidth, height: chartEl.clientHeight });
 }).observe(chartEl);
@@ -360,10 +360,7 @@ document.getElementById("rail-toggle")!.onclick = () => {
   document.getElementById("draw-rail")!.classList.toggle("is-collapsed", railCollapsed);
 };
 document.querySelectorAll<HTMLElement>(".rail-tool[data-tool]").forEach((btn) => {
-  btn.onclick = () => {
-    const k = (btn.dataset.tool || null) as DrawingKind | null;
-    dm.setTool(k);
-  };
+  btn.onclick = () => dm.setTool((btn.dataset.tool || null) as DrawingKind | null);
 });
 document.querySelector('.rail-tool[data-tool=""]')?.classList.add("is-active");
 
@@ -382,15 +379,15 @@ document.getElementById("btn-redo")!.onclick = () => {
   for (const d of next) dm.add(d);
 };
 
-// ── Long / Short Orders ──
+// ── Selected Drawing Actions ──
 function placeOrder(orderType: "limit" | "market") {
   const b = curBar();
   const d = selectedId ? dm.get(selectedId) : undefined;
   if (!b || !d || (d.kind !== "long-position" && d.kind !== "short-position")) return;
   const isLong = d.kind === "long-position";
   const entry = orderType === "market" ? b.close : (d.points[0]?.price ?? b.close);
-  const stop = Math.max(0.01, Math.abs((d.style as { stopLevel?: number }).stopLevel ?? 3.5));
-  const profit = Math.max(0.01, Math.abs((d.style as { profitLevel?: number }).profitLevel ?? 10.5));
+  const stop = Math.max(0.01, Math.abs(d.style.stopLevel ?? 3.5));
+  const profit = Math.max(0.01, Math.abs(d.style.profitLevel ?? 10.5));
   broker.placeOrder({
     side: isLong ? "long" : "short",
     orderType,
@@ -406,11 +403,18 @@ function placeOrder(orderType: "limit" | "market") {
 }
 document.getElementById("btn-lmt")!.onclick = () => placeOrder("limit");
 document.getElementById("btn-mkt")!.onclick = () => placeOrder("market");
+document.getElementById("btn-lock")!.onclick = () => {
+  const d = selectedId ? dm.get(selectedId) : undefined;
+  if (!d) return;
+  dm.update({ ...d, locked: !d.locked });
+  updateHeaderAndSel();
+};
 document.getElementById("btn-del")!.onclick = () => {
   if (!selectedId) return;
   pushUndo();
   dm.remove(selectedId);
 };
+document.getElementById("btn-style")!.onclick = () => openDrawingSettingsSheet();
 
 // ── Replay Controls ──
 function stopPlay() {
@@ -420,7 +424,6 @@ function stopPlay() {
   document.getElementById("r-play")!.textContent = "▶";
   document.getElementById("r-play")!.classList.remove("is-active");
 }
-
 function stepForward() {
   if (replayCount >= bars.length) {
     stopPlay();
@@ -431,7 +434,6 @@ function stepForward() {
   broker.onBar(bars[replayCount - 1], spread);
   renderVisibleBars();
 }
-
 document.getElementById("r-fwd")!.onclick = stepForward;
 document.getElementById("r-back")!.onclick = () => {
   if (replayCount <= 2) return;
@@ -439,33 +441,20 @@ document.getElementById("r-back")!.onclick = () => {
   renderVisibleBars();
 };
 document.getElementById("r-play")!.onclick = () => {
-  if (playing) {
-    stopPlay();
-    return;
-  }
+  if (playing) return stopPlay();
   playing = true;
   document.getElementById("r-play")!.textContent = "❚❚";
   document.getElementById("r-play")!.classList.add("is-active");
   playTimer = window.setInterval(stepForward, speedMs);
 };
-const speeds = [
-  { label: "0.5x", ms: 900 },
-  { label: "1x", ms: 450 },
-  { label: "2x", ms: 220 },
-  { label: "5x", ms: 90 },
-];
+const speeds = [{ label: "0.5x", ms: 900 }, { label: "1x", ms: 450 }, { label: "2x", ms: 220 }, { label: "5x", ms: 90 }];
 let spIdx = 1;
 document.getElementById("r-speed")!.onclick = () => {
   spIdx = (spIdx + 1) % speeds.length;
   speedMs = speeds[spIdx].ms;
   document.getElementById("r-speed")!.textContent = speeds[spIdx].label;
-  if (playing) {
-    stopPlay();
-    document.getElementById("r-play")!.click();
-  }
+  if (playing) { stopPlay(); document.getElementById("r-play")!.click(); }
 };
-
-// DST-aware Session Jump menu
 const sessPop = document.getElementById("sess-pop")!;
 document.getElementById("r-sess")!.onclick = () => sessPop.classList.toggle("is-hidden");
 sessPop.querySelectorAll<HTMLElement>(".sess-item").forEach((item) => {
@@ -473,12 +462,9 @@ sessPop.querySelectorAll<HTMLElement>(".sess-item").forEach((item) => {
     sessPop.classList.add("is-hidden");
     const b = curBar();
     if (!b) return;
-    const kind = item.dataset.sess as "weekly" | "daily" | "asia" | "london" | "ny";
-    const target = nextSessionOpenUtc(b.time, kind);
+    const target = nextSessionOpenUtc(b.time, item.dataset.sess as "weekly" | "daily" | "asia" | "london" | "ny");
     const idx = idxAtOrBefore(target);
-    for (let i = replayCount; i <= idx && i < bars.length; i++) {
-      broker.onBar(bars[i], spread);
-    }
+    for (let i = replayCount; i <= idx && i < bars.length; i++) broker.onBar(bars[i], spread);
     replayCount = Math.min(bars.length, idx + 1);
     renderVisibleBars();
     chart.timeScale().scrollToRealTime();
@@ -500,7 +486,7 @@ document.querySelectorAll<HTMLElement>(".tf-pill").forEach((btn) => {
   };
 });
 
-// ── CSV Import (Continuous single session — preserves replay candle!) ──
+// ── CSV Import ──
 const csvInput = document.getElementById("csv-input") as HTMLInputElement;
 document.getElementById("btn-upload")!.onclick = () => csvInput.click();
 csvInput.onchange = async () => {
@@ -509,17 +495,14 @@ csvInput.onchange = async () => {
   if (!file) return;
   showToast("Importing Exness CSV…", 10000);
   const incoming = await parseCsvFile(file, (pct) => showToast(`Parsing CSV… ${pct}%`, 10000));
-  if (!incoming.length) {
-    showToast("No valid Exness tick or OHLC rows found.");
-    return;
-  }
+  if (!incoming.length) return showToast("No valid Exness tick or OHLC rows found.");
   const merged = mergeBars(baseBars, incoming);
   await saveBarsToIdb(merged);
   applyBaseBars(merged, true);
   showToast(`Merged ${incoming.length.toLocaleString()} bars · Kept replay candle`);
 };
 
-// ── Sheets (Indicators / Journal / Data & Theme) ──
+// ── Sheets ──
 const backdrop = document.getElementById("sheet-backdrop")!;
 const sheetTitle = document.getElementById("sheet-title")!;
 const sheetBody = document.getElementById("sheet-body")!;
@@ -530,36 +513,182 @@ const closeSheet = () => {
 document.getElementById("sheet-close")!.onclick = closeSheet;
 backdrop.onclick = (e) => { if (e.target === backdrop) closeSheet(); };
 
-function openIndicatorsSheet() {
-  sheetTitle.textContent = "Indicators (Auto NY DST)";
-  const rows: { key: keyof IndicatorState; label: string }[] = [
-    { key: "showDailyHodLod", label: "Daily HOD / LOD / 18:00" },
-    { key: "showSessions", label: "Sessions (Asia / London / NY)" },
-    { key: "showWeeklyHotwLotw", label: "Weekly HOTW / LOTW / W.OPEN" },
-    { key: "showDayBoxes", label: "Day Boxes (Mon–Fri)" },
-    { key: "showVectors", label: "Vector Candles (Pre/Post Sessions)" },
-    { key: "showThisWeek", label: "Show This Week" },
-    { key: "showPrevWeek", label: "Show Previous Week" },
-  ];
-  sheetBody.innerHTML = rows
-    .map(
-      (r) => `<label class="row-toggle">
-        <span>${r.label}</span>
-        <input type="checkbox" data-ind="${r.key}" ${indicators[r.key] ? "checked" : ""} />
-      </label>`
-    )
-    .join("");
-  sheetBody.querySelectorAll<HTMLInputElement>("input[data-ind]").forEach((inp) => {
-    inp.onchange = () => {
-      const k = inp.dataset.ind as keyof IndicatorState;
-      (indicators as Record<string, boolean | number>)[k] = inp.checked;
-      saveInd();
-      indPrimitive.setData(bars.slice(0, replayCount), indicators);
+// ── Full OpenTrader Drawing Settings & Templates Sheet ──
+function openDrawingSettingsSheet() {
+  const d = selectedId ? dm.get(selectedId) : undefined;
+  if (!d) return;
+  const st = d.style;
+  const isPos = d.kind === "long-position" || d.kind === "short-position";
+  const patch = (p: Partial<DrawingStyle>) => {
+    const cur = dm.get(d.id);
+    if (!cur) return;
+    dm.update({ ...cur, style: { ...cur.style, ...p } });
+  };
+
+  sheetTitle.textContent = `Drawing Settings · ${d.kind}`;
+  const kindTpls = templates.filter((t) => t.kind === d.kind);
+  sheetBody.innerHTML = `
+    <div class="color-grid">
+      ${SWATCHES.map((c) => `<button class="color-dot${st.color === c ? " is-active" : ""}" data-sw="${c}" style="background:${c}"></button>`).join("")}
+      <input type="color" class="color-inp" id="ds-color" value="${st.color?.startsWith("#") ? st.color : "#2962ff"}" />
+    </div>
+    <div class="set-row">
+      <label>Width (${st.width ?? 1}px)</label>
+      <input type="range" id="ds-width" min="1" max="6" step="0.5" value="${st.width ?? 1.5}" />
+    </div>
+    <div class="set-row">
+      <label>Line Style</label>
+      <div style="display:flex;gap:6px">
+        ${(["solid", "dashed", "dotted"] as LineStyle[]).map((ls) => `<button class="r-btn${st.lineStyle === ls ? " is-active" : ""}" data-ls="${ls}">${ls}</button>`).join("")}
+      </div>
+    </div>
+    <div class="set-row">
+      <label>Fill Opacity (${100 - (st.transparency ?? 85)}%)</label>
+      <input type="range" id="ds-transp" min="0" max="100" step="5" value="${100 - (st.transparency ?? 85)}" />
+    </div>
+    <label class="row-toggle"><span>Fill Background</span><input type="checkbox" id="ds-fill" ${st.fillBackground !== false ? "checked" : ""} /></label>
+    <div class="set-row"><label>Extend</label>
+      <div style="display:flex;gap:6px">
+        <button class="r-btn${st.extendLeft ? " is-active" : ""}" id="ds-ext-l">Left</button>
+        <button class="r-btn${st.extendRight ? " is-active" : ""}" id="ds-ext-r">Right</button>
+      </div>
+    </div>
+    <div style="font-size:11px;color:var(--muted);margin-top:4px">Text Label</div>
+    <input type="text" class="set-input" id="ds-text" placeholder="Add custom text…" value="${st.text ?? ""}" />
+    <div class="set-row">
+      <label>Text Size (${st.fontSize ?? 12}px)</label>
+      <input type="range" id="ds-fsize" min="9" max="28" value="${st.fontSize ?? 12}" />
+    </div>
+    <div class="set-row">
+      <label>Text Color &amp; Style</label>
+      <div style="display:flex;gap:6px;align-items:center">
+        <input type="color" class="color-inp" id="ds-tcol" value="${st.textColor?.startsWith("#") ? st.textColor : "#ffffff"}" />
+        <button class="r-btn${st.bold ? " is-active" : ""}" id="ds-bold"><b>B</b></button>
+        <button class="r-btn${st.italic ? " is-active" : ""}" id="ds-italic"><i>I</i></button>
+      </div>
+    </div>
+    <div class="set-row">
+      <label>Align</label>
+      <div style="display:flex;gap:4px">
+        ${(["left", "center", "right"] as const).map((a) => `<button class="r-btn${st.horzLabelsAlign === a ? " is-active" : ""}" data-ha="${a}">${a[0].toUpperCase()}</button>`).join("")}
+        ${(["top", "middle", "bottom"] as const).map((a) => `<button class="r-btn${st.vertLabelsAlign === a ? " is-active" : ""}" data-va="${a}">${a[0].toUpperCase()}</button>`).join("")}
+      </div>
+    </div>
+    ${isPos ? `
+      <div class="set-row"><label>Target Color</label><input type="color" class="color-inp" id="ds-tpcol" value="${st.targetColor ?? "#089981"}" /></div>
+      <div class="set-row"><label>Stop Color</label><input type="color" class="color-inp" id="ds-slcol" value="${st.stopColor ?? "#f23645"}" /></div>
+    ` : ""}
+    <div style="font-size:11px;color:var(--muted);margin-top:6px">Templates</div>
+    <div style="display:flex;gap:6px">
+      <input type="text" class="set-input" id="ds-tpl-name" placeholder="Template name…" />
+      <button class="r-btn is-active" id="ds-tpl-save">Save</button>
+    </div>
+    ${kindTpls.map((t) => `<div class="tpl-row"><span>${t.name}</span><div style="display:flex;gap:6px"><button class="pill-btn" data-tpl-apply="${t.id}">Apply</button><button class="pill-btn is-red" data-tpl-del="${t.id}">×</button></div></div>`).join("")}
+  `;
+
+  sheetBody.querySelectorAll<HTMLElement>("[data-sw]").forEach((b) => {
+    b.onclick = () => { patch({ color: b.dataset.sw!, backgroundColor: b.dataset.sw! }); openDrawingSettingsSheet(); };
+  });
+  (sheetBody.querySelector("#ds-color") as HTMLInputElement).oninput = (e) => {
+    const v = (e.target as HTMLInputElement).value;
+    patch({ color: v, backgroundColor: v });
+  };
+  (sheetBody.querySelector("#ds-width") as HTMLInputElement).oninput = (e) => patch({ width: Number((e.target as HTMLInputElement).value) });
+  sheetBody.querySelectorAll<HTMLElement>("[data-ls]").forEach((b) => {
+    b.onclick = () => { patch({ lineStyle: b.dataset.ls as LineStyle }); openDrawingSettingsSheet(); };
+  });
+  (sheetBody.querySelector("#ds-transp") as HTMLInputElement).oninput = (e) => patch({ transparency: 100 - Number((e.target as HTMLInputElement).value) });
+  (sheetBody.querySelector("#ds-fill") as HTMLInputElement).onchange = (e) => patch({ fillBackground: (e.target as HTMLInputElement).checked });
+  sheetBody.querySelector("#ds-ext-l")!.addEventListener("click", () => { patch({ extendLeft: !st.extendLeft }); openDrawingSettingsSheet(); });
+  sheetBody.querySelector("#ds-ext-r")!.addEventListener("click", () => { patch({ extendRight: !st.extendRight }); openDrawingSettingsSheet(); });
+  (sheetBody.querySelector("#ds-text") as HTMLInputElement).oninput = (e) => patch({ text: (e.target as HTMLInputElement).value });
+  (sheetBody.querySelector("#ds-fsize") as HTMLInputElement).oninput = (e) => patch({ fontSize: Number((e.target as HTMLInputElement).value) });
+  (sheetBody.querySelector("#ds-tcol") as HTMLInputElement).oninput = (e) => patch({ textColor: (e.target as HTMLInputElement).value });
+  sheetBody.querySelector("#ds-bold")!.addEventListener("click", () => { patch({ bold: !st.bold }); openDrawingSettingsSheet(); });
+  sheetBody.querySelector("#ds-italic")!.addEventListener("click", () => { patch({ italic: !st.italic }); openDrawingSettingsSheet(); });
+  sheetBody.querySelectorAll<HTMLElement>("[data-ha]").forEach((b) => { b.onclick = () => { patch({ horzLabelsAlign: b.dataset.ha as "left" | "center" | "right" }); openDrawingSettingsSheet(); }; });
+  sheetBody.querySelectorAll<HTMLElement>("[data-va]").forEach((b) => { b.onclick = () => { patch({ vertLabelsAlign: b.dataset.va as "top" | "middle" | "bottom" }); openDrawingSettingsSheet(); }; });
+  if (isPos) {
+    (sheetBody.querySelector("#ds-tpcol") as HTMLInputElement).oninput = (e) => patch({ targetColor: (e.target as HTMLInputElement).value });
+    (sheetBody.querySelector("#ds-slcol") as HTMLInputElement).oninput = (e) => patch({ stopColor: (e.target as HTMLInputElement).value });
+  }
+  sheetBody.querySelector("#ds-tpl-save")!.addEventListener("click", () => {
+    const name = (sheetBody.querySelector("#ds-tpl-name") as HTMLInputElement).value.trim() || `${d.kind} ${kindTpls.length + 1}`;
+    const cur = dm.get(d.id);
+    if (!cur) return;
+    templates.push({ id: `tpl_${Date.now()}`, name, kind: d.kind, style: structuredClone(cur.style) });
+    saveTpl();
+    openDrawingSettingsSheet();
+  });
+  sheetBody.querySelectorAll<HTMLElement>("[data-tpl-apply]").forEach((b) => {
+    b.onclick = () => {
+      const tpl = templates.find((t) => t.id === b.dataset.tplApply);
+      if (tpl) { patch(tpl.style); openDrawingSettingsSheet(); showToast(`Applied "${tpl.name}"`); }
     };
   });
+  sheetBody.querySelectorAll<HTMLElement>("[data-tpl-del]").forEach((b) => {
+    b.onclick = () => { templates = templates.filter((t) => t.id !== b.dataset.tplDel); saveTpl(); openDrawingSettingsSheet(); };
+  });
+
   backdrop.classList.remove("is-hidden");
 }
 
+// ── Full Per-Indicator Settings Sheet ──
+function openIndicatorsSheet() {
+  sheetTitle.textContent = "Indicators (Auto NY DST)";
+  const toggles: { key: keyof IndicatorState; label: string; colorKey?: keyof IndicatorState }[] = [
+    { key: "showDailyHodLod", label: "Daily HOD / LOD / 18:00", colorKey: "hodColor" },
+    { key: "showSessions", label: "Sessions (Asia / London / NY)", colorKey: "asiaColor" },
+    { key: "showWeeklyHotwLotw", label: "Weekly HOTW / LOTW / W.OPEN", colorKey: "hotwColor" },
+    { key: "showDayBoxes", label: "Day Boxes (Mon–Fri)", colorKey: "dayBoxColor" },
+    { key: "showVectors", label: "Vector Candles (Pre/Post)", colorKey: "bullVecColor" },
+    { key: "showThisWeek", label: "Show This Week" },
+    { key: "showPrevWeek", label: "Show Previous Week" },
+  ];
+  sheetBody.innerHTML = `
+    ${toggles.map((r) => `<label class="row-toggle">
+      <span>${r.label}</span>
+      <div style="display:flex;align-items:center;gap:10px">
+        ${r.colorKey ? `<input type="color" class="color-inp" data-indc="${r.colorKey}" value="${String(indicators[r.colorKey])}" />` : ""}
+        <input type="checkbox" data-ind="${r.key}" ${indicators[r.key] ? "checked" : ""} />
+      </div>
+    </label>`).join("")}
+    <div class="set-row"><label>London / NY Colors</label>
+      <div style="display:flex;gap:8px">
+        <input type="color" class="color-inp" data-indc="londonColor" value="${indicators.londonColor}" />
+        <input type="color" class="color-inp" data-indc="nyColor" value="${indicators.nyColor}" />
+      </div>
+    </div>
+    <div class="set-row"><label>LOTW / W.OPEN Colors</label>
+      <div style="display:flex;gap:8px">
+        <input type="color" class="color-inp" data-indc="lotwColor" value="${indicators.lotwColor}" />
+        <input type="color" class="color-inp" data-indc="wopenColor" value="${indicators.wopenColor}" />
+      </div>
+    </div>
+    <div class="set-row"><label>Box Opacity (${Math.round(indicators.boxOpacity * 100)}%)</label>
+      <input type="range" id="ind-opac" min="0.03" max="0.4" step="0.01" value="${indicators.boxOpacity}" />
+    </div>
+    <div class="set-row"><label>Line Width (${indicators.lineWidth.toFixed(1)})</label>
+      <input type="range" id="ind-lw" min="0.5" max="4" step="0.1" value="${indicators.lineWidth}" />
+    </div>
+    <div class="set-row"><label>Text Size (${indicators.fontSize}px)</label>
+      <input type="range" id="ind-fs" min="8" max="18" step="1" value="${indicators.fontSize}" />
+    </div>
+  `;
+  const refresh = () => { saveInd(); indPrimitive.setData(bars.slice(0, replayCount), indicators); };
+  sheetBody.querySelectorAll<HTMLInputElement>("input[data-ind]").forEach((inp) => {
+    inp.onchange = () => { (indicators as Record<string, boolean | number | string>)[inp.dataset.ind!] = inp.checked; refresh(); };
+  });
+  sheetBody.querySelectorAll<HTMLInputElement>("input[data-indc]").forEach((inp) => {
+    inp.oninput = () => { (indicators as Record<string, boolean | number | string>)[inp.dataset.indc!] = inp.value; refresh(); };
+  });
+  (sheetBody.querySelector("#ind-opac") as HTMLInputElement).oninput = (e) => { indicators.boxOpacity = Number((e.target as HTMLInputElement).value); refresh(); };
+  (sheetBody.querySelector("#ind-lw") as HTMLInputElement).oninput = (e) => { indicators.lineWidth = Number((e.target as HTMLInputElement).value); refresh(); };
+  (sheetBody.querySelector("#ind-fs") as HTMLInputElement).oninput = (e) => { indicators.fontSize = Number((e.target as HTMLInputElement).value); refresh(); };
+  backdrop.classList.remove("is-hidden");
+}
+
+// ── Journal Sheet ──
 function openJournalSheet() {
   sheetTitle.textContent = "Trade Journal";
   const st = broker.stats();
@@ -573,22 +702,13 @@ function openJournalSheet() {
       <div class="stat-box"><small>Loss Speed</small><strong>${formatDur(st.avgLossSec)}</strong></div>
     </div>
     ${broker.trades.length === 0 ? `<div style="color:var(--muted);text-align:center;padding:24px 0">Select Long/Short tool and tap LMT or MKT to log trades.</div>` : ""}
-    ${broker.trades
-      .map((t) => {
-        const dur = t.entryTime ? formatDur((t.exitTime ?? t.entryTime) - t.entryTime) : "—";
-        const right =
-          t.status === "closed"
-            ? `<strong style="color:${t.rMultiple >= 0 ? "var(--green)" : "var(--red)"}">${t.rMultiple >= 0 ? "+" : ""}${t.rMultiple.toFixed(2)}R</strong>`
-            : `<button class="pill-btn" data-close="${t.id}">${t.status === "pending" ? "Cancel" : "Close"}</button>`;
-        return `<div class="trade-row">
-          <div>
-            <strong>${t.side.toUpperCase()} ${t.orderType}</strong> · ${t.session}
-            <div style="color:var(--muted);font-size:11px">Entry ${t.entryPrice.toFixed(2)} · Dur ${dur}</div>
-          </div>
-          ${right}
-        </div>`;
-      })
-      .join("")}
+    ${broker.trades.map((t) => {
+      const dur = t.entryTime ? formatDur((t.exitTime ?? t.entryTime) - t.entryTime) : "—";
+      const right = t.status === "closed"
+        ? `<strong style="color:${t.rMultiple >= 0 ? "var(--green)" : "var(--red)"}">${t.rMultiple >= 0 ? "+" : ""}${t.rMultiple.toFixed(2)}R</strong>`
+        : `<button class="pill-btn" data-close="${t.id}">${t.status === "pending" ? "Cancel" : "Close"}</button>`;
+      return `<div class="trade-row"><div><strong>${t.side.toUpperCase()} ${t.orderType}</strong> · ${t.session}<div style="color:var(--muted);font-size:11px">Entry ${t.entryPrice.toFixed(2)} · Dur ${dur}</div></div>${right}</div>`;
+    }).join("")}
   `;
   sheetBody.querySelectorAll<HTMLElement>("button[data-close]").forEach((btn) => {
     btn.onclick = () => {
@@ -600,42 +720,40 @@ function openJournalSheet() {
   backdrop.classList.remove("is-hidden");
 }
 
+// ── Full Chart Settings & Data Sheet ──
 function openDataSheet() {
-  sheetTitle.textContent = "Data, Spread & Theme";
+  sheetTitle.textContent = "Chart Settings & Data";
   sheetBody.innerHTML = `
-    <button class="primary-btn" id="sheet-import-csv">Add Exness CSV Month (${baseBars.length.toLocaleString()} bars loaded)</button>
-    <div style="font-size:12px;color:var(--muted);margin-top:6px">Theme</div>
+    <button class="primary-btn" id="sheet-import-csv">Add Exness CSV Month (${baseBars.length.toLocaleString()} bars)</button>
+    <div style="font-size:11px;color:var(--muted);margin-top:4px">Theme</div>
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
       <button class="r-btn${theme === "openmarket" ? " is-active" : ""}" data-theme="openmarket">OpenMarket</button>
       <button class="r-btn${theme === "tv-dark" ? " is-active" : ""}" data-theme="tv-dark">TV Dark</button>
       <button class="r-btn${theme === "tv-light" ? " is-active" : ""}" data-theme="tv-light">TV Light</button>
     </div>
-    <div style="font-size:12px;color:var(--muted);margin-top:6px">Exness Spread (price): <strong id="lbl-spread">${spread.toFixed(2)}</strong></div>
-    <input type="range" id="inp-spread" min="0" max="1" step="0.01" value="${spread}" />
-    <div style="font-size:12px;color:var(--muted);margin-top:6px">Default Lot Qty: <strong id="lbl-qty">${qty}</strong></div>
-    <input type="range" id="inp-qty" min="0.01" max="5" step="0.01" value="${qty}" />
+    <div class="set-row"><label>Magnet</label>
+      <div style="display:flex;gap:6px">
+        ${(["off", "weak", "strong"] as MagnetMode[]).map((m) => `<button class="r-btn${magnetMode === m ? " is-active" : ""}" data-mag="${m}">${m === "off" ? "Off" : m}</button>`).join("")}
+      </div>
+    </div>
+    <label class="row-toggle"><span>Stay in Drawing Mode</span><input type="checkbox" id="opt-stay" ${stayInDraw ? "checked" : ""} /></label>
+    <label class="row-toggle"><span>Show All Drawings</span><input type="checkbox" id="opt-vis" ${drawingsVisible ? "checked" : ""} /></label>
+    <label class="row-toggle"><span>Logarithmic Price Scale</span><input type="checkbox" id="opt-log" ${logScale ? "checked" : ""} /></label>
+    <div class="set-row"><label>Exness Spread: <strong id="lbl-spread">${spread.toFixed(2)}</strong></label><input type="range" id="inp-spread" min="0" max="1" step="0.01" value="${spread}" /></div>
+    <div class="set-row"><label>Default Qty: <strong id="lbl-qty">${qty}</strong></label><input type="range" id="inp-qty" min="0.01" max="5" step="0.01" value="${qty}" /></div>
+    <button class="pill-btn is-red" style="width:100%;padding:9px;margin-top:4px" id="btn-clear-draw">Clear All Drawings (${dm.drawings().length})</button>
   `;
-  sheetBody.querySelector("#sheet-import-csv")!.addEventListener("click", () => {
-    closeSheet();
-    csvInput.click();
+  sheetBody.querySelector("#sheet-import-csv")!.addEventListener("click", () => { closeSheet(); csvInput.click(); });
+  sheetBody.querySelectorAll<HTMLElement>("button[data-theme]").forEach((btn) => { btn.onclick = () => { applyTheme(btn.dataset.theme as ThemeId); openDataSheet(); }; });
+  sheetBody.querySelectorAll<HTMLElement>("button[data-mag]").forEach((btn) => {
+    btn.onclick = () => { magnetMode = btn.dataset.mag as MagnetMode; localStorage.setItem("xtradin:magnet", magnetMode); dm.setMagnet(magnetMode); openDataSheet(); };
   });
-  sheetBody.querySelectorAll<HTMLElement>("button[data-theme]").forEach((btn) => {
-    btn.onclick = () => {
-      applyTheme(btn.dataset.theme as ThemeId);
-      openDataSheet();
-    };
-  });
-  (sheetBody.querySelector("#inp-spread") as HTMLInputElement).oninput = (e) => {
-    spread = Number((e.target as HTMLInputElement).value);
-    localStorage.setItem("xtradin:spread", String(spread));
-    document.getElementById("lbl-spread")!.textContent = spread.toFixed(2);
-    updateHeaderAndSel();
-  };
-  (sheetBody.querySelector("#inp-qty") as HTMLInputElement).oninput = (e) => {
-    qty = Number((e.target as HTMLInputElement).value);
-    localStorage.setItem("xtradin:qty", String(qty));
-    document.getElementById("lbl-qty")!.textContent = String(qty);
-  };
+  (sheetBody.querySelector("#opt-stay") as HTMLInputElement).onchange = (e) => { stayInDraw = (e.target as HTMLInputElement).checked; localStorage.setItem("xtradin:stay", stayInDraw ? "1" : "0"); dm.setStayInDrawingMode(stayInDraw); };
+  (sheetBody.querySelector("#opt-vis") as HTMLInputElement).onchange = (e) => { drawingsVisible = (e.target as HTMLInputElement).checked; dm.setDrawingsVisible(drawingsVisible); };
+  (sheetBody.querySelector("#opt-log") as HTMLInputElement).onchange = (e) => { logScale = (e.target as HTMLInputElement).checked; chart.priceScale("right").applyOptions({ mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal }); };
+  (sheetBody.querySelector("#inp-spread") as HTMLInputElement).oninput = (e) => { spread = Number((e.target as HTMLInputElement).value); localStorage.setItem("xtradin:spread", String(spread)); document.getElementById("lbl-spread")!.textContent = spread.toFixed(2); updateHeaderAndSel(); };
+  (sheetBody.querySelector("#inp-qty") as HTMLInputElement).oninput = (e) => { qty = Number((e.target as HTMLInputElement).value); localStorage.setItem("xtradin:qty", String(qty)); document.getElementById("lbl-qty")!.textContent = String(qty); };
+  sheetBody.querySelector("#btn-clear-draw")!.addEventListener("click", () => { pushUndo(); for (const d of [...dm.drawings()]) dm.remove(d.id); openDataSheet(); showToast("Cleared all drawings"); });
   backdrop.classList.remove("is-hidden");
 }
 
@@ -650,7 +768,7 @@ document.querySelectorAll<HTMLElement>(".nav-btn").forEach((btn) => {
   };
 });
 
-// ── Boot immediately (no splash screen!) ──
+// ── Boot immediately ──
 void (async () => {
   const cached = await loadBarsFromIdb();
   applyBaseBars(cached.length > 0 ? cached : generateSampleXauusd(), false);
